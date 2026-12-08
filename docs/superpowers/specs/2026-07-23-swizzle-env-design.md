@@ -1,103 +1,66 @@
-# Swizzle roller environment — design
+# Swizzle roller环境设计
 
-**Date:** 2026-07-23
-**Branch:** `new_pre_alpha_rollers`
+**日期:** 2026-07-23
+**分支:** `new_pre_alpha_rollers`
 
-## Goal
+## 目标
 
-A **separate** roller task that produces a **clean classic swizzle**: both blades
-stay on the ground, the legs spread out and pull back in **symmetrically**
-(hourglass pattern), propelling the duck forward. This is a simpler, more stable
-alternative to the alternating stride (`Mjlab-Velocity-Flat-MicroDuck-Rollers`),
-motivated by the stride not transferring well to the real robot. The stride env is
-left untouched.
+一个独立的轮子任务，产生一个干净的经典葫芦步：两个刀片都保持在地面上，腿张开并拉回，对称地（沙漏模式）排列，推动鸭子向前。这是与交替步态（`Mjlab-Velocity-Flat-MicroDuck-Rollers`）相比更简单、更稳定的替代方案，动机是步态在真实机器人上难以转移。步态环境保持不变。
 
-Sim2real is a target: same robot, observations, command semantics, domain
-randomization and ONNX export as the stride env, so it **deploys identically**
-(`microduck_runtime ... --roller`, same flags).
+仿真到真机迁移（sim2real）是一个目标：使用相同的机器人、观察、命令语义、域随机化和ONNX导出，就像步态环境一样，因此它**部署相同**（`microduck_runtime ... --roller`，相同的标志）。
 
-## Approach (chosen: A — remove anti-swizzle + reward symmetry)
+## 方法（选择：A — 移除反葫芦步态 + 奖励葫芦步态的定义特征）
 
-The base roller velocity recipe *naturally* converges to a swizzle (this is the
-attractor we fought against for the stride). So the simplest way to a clean swizzle
-is to **remove the anti-swizzle machinery** and **reward the swizzle's defining
-features** (symmetry, feet grounded). No phase scripting.
+基础轮子速度配方 *自然* 地收敛到葫芦步态（这是我们为步态所对抗的吸引子）。因此，实现干净葫芦步态的最简单方式是**移除反葫芦步态的机制**并**奖励葫芦步态的定义特征**（对称性、脚部接地）。无需相位脚步态编程。
 
-Rejected: B (explicit hourglass foot-pattern shaping) and C (phase-driven scripted
-trajectory) — more complex, only needed if A's swizzle looks messy (rhythm/amplitude).
+拒绝：B（显式葫芦步态脚模式塑造）和C（相位驱动脚步态编程轨迹）——更复杂，只有在A的葫芦步态看起来杂乱无章（节奏/振幅）时才需要。
 
-## Structure
+## 结构
 
-- New file `src/mjlab_microduck/tasks/microduck_velocity_swizzle_env_cfg.py` with
-  `make_microduck_velocity_swizzle_env_cfg(play=False)` and `MicroduckSwizzleRlCfg`.
-  Built from `make_velocity_env_cfg()` + the roller robot, mirroring
-  `microduck_velocity_rollers_env_cfg.py`'s structure (obs, DR, command, curricula).
-- Register `Mjlab-Velocity-Swizzle-MicroDuck` in `tasks/__init__.py`.
-- Reuse everything sim2real from the stride env: robot cfg, 61D obs layout, command
-  (cmd_x push/coast/brake, straight-line: `ang_vel_z=(0,0)`, `heading_hold`), all DR
-  events + curricula (com, wheel_friction), `action_over_limit`, ONNX export path.
+- 新文件 `src/mjlab_microduck/tasks/microduck_velocity_swizzle_env_cfg.py`，包含 `make_microduck_velocity_swizzle_env_cfg(play=False)` 和 `MicroduckSwizzleRlCfg`。
+  从 `make_velocity_env_cfg()` 开始构建，模仿 `microduck_velocity_rollers_env_cfg.py` 的结构（观察器、域随机化、命令、课程调度）。
+- 将 `Mjlab-Velocity-Swizzle-MicroDuck` 注册到 `tasks/__init__.py`。
+- 从步幅环境复用所有 sim2real 代码：机器人配置、61D 观察布局、命令（cmd_x 推/减速/刹车，直线：`ang_vel_z=(0,0)`，`heading_hold`）、所有 DR 事件及课程调度（com，轮子摩擦力）、`action_over_limit`，以及 ONNX 导出路径。
 
-## Reward recipe
+## 奖励配方
 
-**Kept** (task + stability + sim2real):
-`wheel_speed` (forward propulsion, the task), `braking`, `upright`, `com_height_target`,
-`pose`, `forward_lean`, `heading_hold`, `action_over_limit`, `feet_flat`,
-`self_collisions`, regularizers (`action_rate_l2` + curriculum, `neck_action_rate_l2`,
-`neck_joint_pos_l2`, `joint_torques_l2`).
+**保留**（任务 + 稳定性 + 仿真到真实机迁移）：
+`wheel_speed`（向前推进，任务），`braking`，`upright`，`com_height_target`，`pose`，`forward_lean`，`heading_hold`，`action_over_limit`，`feet_flat`，`self_collisions`，正则化项（`action_rate_l2` + 课程调度，`neck_action_rate_l2`，`neck_joint_pos_l2`，`joint_torques_l2`）。
 
-**Removed** (stride / anti-swizzle machinery):
-`single_support`, `glide`, `skating_air_time`, `gait_symmetry`, `hip_roll_neutral`
-(the last would fight the swizzle's lateral out-motion).
+**移除**（步幅 / 反葫芦步机制）：
+`single_support`，`glide`，`skating_air_time`，`gait_symmetry`，`hip_roll_neutral`（最后一个会与葫芦步的横向运动作斗争）。
 
-**Added** (pro-swizzle):
-- `leg_symmetry` — reward left/right legs mirroring. The robot uses mirrored L/R
-  sign conventions, so a symmetric config satisfies `q_left + q_right ≈ 0` per pair.
-  Return `-mean_pairs |q_left + q_right|` (L1, constant gradient — same form as the
-  existing `bilateral_symmetry_penalty`) over the leg joint pairs (hip_yaw, hip_roll,
-  hip_pitch, knee, ankle); used with a positive weight so asymmetry is penalised and
-  the symmetric swizzle is favoured. This is the swizzle's defining feature.
-  (Implementation: the existing `bilateral_symmetry_penalty` takes explicit L/R
-  index lists; add a thin wrapper that resolves the L/R leg-joint pairs by name at
-  runtime so it can be configured without hard-coded indices.)
-- `grounded` — reward both blades in contact (n_contact == 2) while pushing, so the
-  feet stay down (classic swizzle, no lifting). Small weight. New mdp function
-  (mirror of `single_support_reward` but rewarding double support). Gate on
-  `cmd_x >= 0` like the others.
+新增 (pro-swizzle):
+- `leg_symmetry` — 奖励左腿和右腿的镜像。机器人使用镜像的左/右符号约定，因此每对配置的对称性满足`q_left + q_right ≈ 0`。返回`-mean_pairs |q_left + q_right|`（L1，常数梯度——与现有的`bilateral_symmetry_penalty`形式相同）关于腿关节对（髋Yaw，髋Roll，髋Pitch，膝，踝关节）；与正权重一起使用，以惩罚不对称性并偏好对称的换位。这是换位的定义特征。（实现：现有的`bilateral_symmetry_penalty`显式地包含左/右）
+  索引列表；添加一个薄包装，使其在运行时通过名称解析 L/R 腿关节对，以便可以在不使用硬编码索引的情况下进行配置。
+- `grounded` — 在蹬地时奖励双侧轮滑鞋同时接触地面（n_contact == 2），使双脚保持贴地，符合经典葫芦步。权重较小。新增 MDP 函数，参照 `single_support_reward` 实现双脚支撑奖励。与其他奖励一样，以 `cmd_x >= 0` 为启用条件。
 
-Leave `hip_roll` pose std loose (as in the stride env) so the legs can spread.
+让`hip_roll`处于松散姿态（就像步态环境那样），这样腿就可以分开。
 
-## New mdp functions (in `tasks/mdp.py`)
+## 新的MDP函数（在`tasks/mdp.py`）
 
-1. `leg_symmetry_reward(env, asset_cfg)` — resolve L/R leg joint pairs by name,
-   return `-mean_pairs |q_left + q_right|` (used with a positive weight).
-2. `grounded_reward(env, sensor_name, command_name)` — reward exactly-two-blades in
-   contact, scaled by `clamp(cmd_x, 0)`.
+1. `leg_symmetry_reward(env, asset_cfg)` — 解决L/R腿关节对名称，返回`-mean_pairs |q_left + q_right|`（用于正权重）。
+2. `grounded_reward(env, sensor_name, command_name)` — 奖励恰好两片刀片接触，按`clamp(cmd_x, 0)`缩放。
 
-## Command / sim2real (identical to stride)
+## 命令/仿真到真机（与轮滑相同）
 
-`cmd_x` push/coast/brake, `lin_vel_y=0`, `ang_vel_z=(0,0)` (straight-line), full DR
-(com, head_com, mass/inertia, joint friction, armature, wheel friction, velocity
-pushes, IMU misalignment, encoder bias, obs delays), 61D obs, `vel_scale=0.3`.
-Deploys with the same runtime flags as the stride roller policy.
+`cmd_x` 推/滑/刹车，`lin_vel_y=0`，`ang_vel_z=(0,0)`（直线），全域随机化（接触点、头部接触点、质量/惯性、关节摩擦、机械臂、轮子摩擦、速度推力、IMU失真、编码器偏移、观测延迟），61D观测，`vel_scale=0.3`。
+使用与轮滑轮滑策略相同的运行时标志部署。
 
-## PPO config
+## PPO配置
 
-Reuse `MicroduckRollersRlCfg`'s hyperparameters (same actor/critic 512-256-128 ELU,
+重用 `MicroduckRollersRlCfg` 的超参数（相同的 actor 和 critic 的 512-256-128 ELU 结构）
 PPO settings, `entropy_coef=0.03`), new `experiment_name`/`run_name` = `velocity_swizzle`.
 
-## Testing / verification
+## 测试 / 验证
 
-- Smoke test: `uv run train Mjlab-Velocity-Swizzle-MicroDuck --env.scene.num-envs 16
-  --agent.max-iterations 2` runs without error; `leg_symmetry` and `grounded` appear
-  in the reward log.
-- Watch on a real run: `leg_symmetry` high (symmetric), `grounded` high (both feet
-  down), `wheel_speed` rising (moves forward). Video: symmetric hourglass swizzle,
-  both blades on the ground.
+- 冒烟测试：`uv run train Mjlab-Velocity-Swizzle-MicroDuck --env.scene.num-envs 16
+  --agent.max-iterations 2` runs without error; `leg_symmetry` and `grounded` 出现在奖励日志中。
+- 观看真实运行：`leg_symmetry` 高（对称），`grounded` 高（双脚落地），`wheel_speed` 上升（向前移动）。 视频：对称葫芦步，两个叶片在地面上。
 
-## Tuning knobs (post-first-run)
+## 调参旋钮（第一次运行后）
 
-- If not symmetric enough → raise `leg_symmetry` weight.
-- If it lifts feet → raise `grounded` weight.
-- If it barely moves → the symmetry/grounded weights are too high vs `wheel_speed`;
-  lower them.
-- If the swizzle looks messy (rhythm/amplitude) → escalate to Approach B.
+- 如果不够对称 → 提高 `leg_symmetry` 权重。
+- 如果抬起双脚 → 提高 `grounded` 权重。
+- 如果几乎不动 → 对称/落地权重相对于 `wheel_speed` 过高；降低它们。
+- 如果葫芦步看起来杂乱（节奏/振幅）→ 升级到方法 B。

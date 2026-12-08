@@ -1,83 +1,43 @@
-# Swizzle head control (Y button) — design
+# Swizzle头控制（Y按钮）——设计
 
-**Date:** 2026-07-27
-**Branch:** `new_pre_alpha_rollers`
-**Task touched:** `Mjlab-Velocity-Swizzle-MicroDuck` (`microduck_velocity_swizzle_env_cfg.py`)
+**日期:** 2026-07-27
+**分支:** `new_pre_alpha_rollers`
+**触碰的任务:** `Mjlab-Velocity-Swizzle-MicroDuck` (`microduck_velocity_swizzle_env_cfg.py`)
 
-## Goal
+## 目标
 
-Let the operator move the duck's HEAD to different poses (Y button) while it rollers,
-**without the swizzle falling apart when the head moves**. The head pose is the
-physical head/neck joints (look up/down/left/right) — unrelated to `heading_tracking`
-(the body's travel direction, which is untouched).
+让操作员在轮滑时移动鸭子的头部到不同的姿态（Y按钮），**而不会在头部移动时导致葫芦步散架**。头部姿态是指物理头部/颈部关节（上下左右看）——与`heading_tracking`（身体的行进方向，未改变）无关。
 
-The current swizzle policy would tip over if the head moved as an external offset (it
-doesn't compensate the CoM shift), so the head must be **policy-managed**: the policy
-produces the head pose AND keeps its balance. This matches how the walking policy does
-it in `--new-cmd-obs` mode — the head is a COMMAND injected into the observation, and
-the policy produces the pose (no external "double-add").
+当前的葫芦步策略如果头部移动作为外部偏移量（它不会补偿CoM偏移），就会翻倒，因此头部必须**策略管理**：策略产生头部姿态并保持平衡。这与`--new-cmd-obs`模式下的行走策略匹配——头部是一个注入到观察中的命令，策略产生姿态（没有外部的“双加”）。
 
-## Approach (chosen: A — policy-managed head via the obs command)
+## 方法（选择：A — 通过观察命令管理头部策略）
 
-Port the head-command machinery that already exists in `microduck_velocity_env_cfg.py`
-into the swizzle env: feed a real head-pose command into the (currently zero-padded)
-`head_command` obs slot, reward the head tracking that command, and ramp it in LATE
-via a curriculum so it doesn't disturb the swizzle.
+将已经在`microduck_velocity_env_cfg.py`中存在的头部命令机制移植到葫芦步环境：将一个真实的头部姿态命令喂入（目前填充为零的）`head_command`观察槽，奖励头部跟踪该命令，并通过课程调度逐步引入，以避免干扰葫芦步。
 
-No external-offset option (rejected earlier: the swizzle won't stay upright if the head
-moves without the policy compensating).
+没有外部偏移选项（之前已拒绝：如果头部移动而不由策略补偿，葫芦步不会保持直立）。
 
-## Changes (all in `make_microduck_velocity_swizzle_env_cfg`)
+## 改变（全部在`make_microduck_velocity_swizzle_env_cfg`)
 
-1. **Head-pose command term.** Add `cfg.commands["head_pose"] = UniformPoseCommandCfg(...)`,
-   copied from the velocity env: 4D `[neck_pitch, head_pitch, head_yaw, head_roll]`
-   deltas-from-default, `resampling_time_range = (2.0, 5.0)`, per-joint ranges (head_roll
-   tighter, matching the small mechanical range).
-2. **Real `head_command` obs.** Replace the current `zero_command_padding(dim=4)` head
-   slot with the real command obs `func=<head command obs>, params={"command_name":
-   "head_pose"}`, for BOTH actor and critic. (Keeps the 61D layout; body_command stays
-   zero-padded — no body-pose control here.)
-3. **`head_pose_tracking` reward.** Add `cfg.rewards["head_pose_tracking"]`
-   (`microduck_mdp.head_pose_tracking`, `command_name="head_pose"`, `std=0.5`), initial
-   weight 0 (curriculum-ramped).
-4. **Late curriculum.** A `reward_weight` curriculum ramps `head_pose_tracking` from 0
-   → **4.0**, staying 0 until **~1500 iters** (swizzle solid) then climbing over the
-   next ~1000 iters, mirroring velstand's body-pose kick-in. Plus a head-pose command-
-   range curriculum: start with tight ranges (small head deltas) and widen them over
-   the same window, so the head barely moves early and reaches full range once the
-   policy can handle it. This is what makes head control "not hard to manage" — it is
-   added on top of an already-stable swizzle. (Values are starting points, tunable.)
-5. **Reconcile the neck penalty (required).** The env currently has `neck_joint_pos_l2`
-   which pulls the neck/head joints toward HOME — it would FIGHT `head_pose_tracking`
-   (which pulls them to the command) so the head would never move. Exclude the
-   head-pose joints from `neck_joint_pos_l2` (or drop it), mirroring the velocity env's
-   handling (its comment: keeping them in both "would pull them to HOME while
-   head_pose_tracking pulls them to the command"). Keep `neck_action_rate_l2` (smoothness,
-   no conflict).
+1. 头朝向命令项。添加 `cfg.commands["head_pose"] = UniformPoseCommandCfg(...)`，从速度环境复制：4D `[neck_pitch, head_pitch, head_yaw, head_roll]` 偏差值相对于默认值，`resampling_time_range = (2.0, 5.0)`，关节级范围（头部滚转更紧，匹配机械范围较小）。
+2. **使用实际的 `head_command` 观测。** 在 actor 和 critic 中，将当前由 `zero_command_padding(dim=4)` 填零的头部槽位换成实际的指令观测 `func=<head command obs>, params={"command_name": "head_pose"}`。保持 61 维布局，`body_command` 继续填零，本任务没有躯干姿态控制。
+3. **`head_pose_tracking` 奖励。** 添加 `cfg.rewards["head_pose_tracking"]` (`microduck_mdp.head_pose_tracking`, `command_name="head_pose"`, `std=0.5`)，初始权重 0 (课程调度渐进式)。
+4. **在训练后期启用课程。** `reward_weight` 课程将 `head_pose_tracking` 的权重由 0 提高至 **4.0**。保持为 0，直到约 **1500 次迭代**、葫芦步已稳定，再用约 1000 次迭代逐步增大，引入方式与 velstand 的躯干姿态相同。同时逐步扩大头部姿态指令范围，从很小的头部位移开始，在同一时间段内扩展到全范围。先学稳葫芦步，再学较大幅度的头部动作。具体数值可调。
+5. 重置颈部惩罚（要求）。当前的环境有 `neck_joint_pos_l2`，它会拉紧颈部/头部关节朝向 HOME——它会与 `head_pose_tracking`（它会拉它们到指令）作对，这样头部就永远不会移动。排除头部姿态关节从 `neck_joint_pos_l2`（或者删除它），模仿速度环境的处理方式（它的评论是：保持它们在两者“都会拉它们到 HOME，而头部姿态跟踪会拉它们到指令”）。保持 `neck_action_rate_l2`（平滑性，无冲突）。
 
-Everything else (swizzle, backward locomotion, heading curriculum, DR, obs layout,
-command) is unchanged. Requires **retraining** the swizzle task.
+其他部分（swizzle、反向移动、航向课程、DR、观察布局、命令）保持不变。需要重新训练swizzle任务。
 
-## Runtime
+## 运行时
 
-No runtime code change. The `microduck_runtime` **Y button** already drives the
-`head_command` obs slot (new-cmd-obs mode injects the head offset as a command, "don't
-double-add"). Once the swizzle policy is retrained with head control, it responds to Y.
-Deploy flags unchanged (`--roller --new-cmd-obs ...`).
+无运行时代码变更。`microduck_runtime` **Y键** 已经驱动 `head_command` 观察槽（新命令观察模式将头偏移作为命令注入，即“不要重复添加”）。一旦重新训练了带有头控制的 swizzle 策略，它就会响应 Y 键。部署标志保持不变（`--roller --new-cmd-obs ...`）。
 
-## Testing / verification
+## 测试 / 验证
 
-- Smoke test: `uv run train Mjlab-Velocity-Swizzle-MicroDuck --env.scene.num-envs 16
-  --agent.max-iterations 2` runs; `head_pose_tracking` appears in the reward log; the
-  `head_pose` command and real `head_command` obs build without error.
-- Real run: `head_pose_tracking` rises after the curriculum kick-in; the swizzle stays
-  stable (fall rate does not spike when the head curriculum turns on). In the viewer /
-  on the robot: moving the head command moves the head, and the roller keeps skating.
+- 冒烟测试：`uv run train Mjlab-Velocity-Swizzle-MicroDuck --env.scene.num-envs 16
+  --agent.max-iterations 2` runs; `head_pose_tracking` 出现在奖励日志中；`head_pose` 命令和真实的 `head_command` 观察构建没有错误。
+- 真实运行：`head_pose_tracking` 在课程调度启动后上升；swizzle 保持稳定（当头课程开始时，跌落率不会激增）。在查看器/机器人上：移动头命令会移动头，轮滑保持滑行。
 
-## Tuning knobs
+## 调参旋钮
 
-- Head disrupts the swizzle when it kicks in → push the curriculum kick-in later, or
-  widen the head range more slowly.
-- Head doesn't follow well → raise `head_pose_tracking` target weight, or check the neck
-  penalty still isn't fighting it.
-- Head too twitchy → keep/raise `neck_action_rate_l2`.
+- 头部在课程调度启动时干扰 swizzle → 向后推迟课程调度启动时间，或者更缓慢地扩大头部范围。
+- 头部跟随不佳 → 提高 `head_pose_tracking` 目标权重，或者检查颈部惩罚是否仍在与之对抗。
+- 头部太抖动 → 保持或提高 `neck_action_rate_l2`。

@@ -1,202 +1,153 @@
-# Spec — Tâche RL « shoot dans une balle » par suivi de poses
+# Spec — RL任务“射击一球”通过姿态跟踪完成
 
 **Date** : 2026-07-24
 **Branche** : `new_pre_alpha_ground_pick`
 **Task id** : `Mjlab-Shoot-Flat-MicroDuck`
 
-## Objectif
+## 目标
 
-Apprendre un geste de **shoot one-shot** (frappe dans une balle) par **suivi d'une
-trajectoire de poses articulaires à 4 keyframes** interpolée par la phase :
+通过 **跟踪 4 个关键帧的关节姿态轨迹** 进行的 **单次射击（shoot one-shot）** 操作学习。
 
 ```
 STAND → PIED_ARRIÈRE (armement) → PIED_AVANT (frappe) → STAND (repos)
 ```
 
-- **Jambe droite** frappe, **jambe gauche** en appui.
-- **Aucune balle simulée** : on apprend le *geste* par suivi de poses (comme
-  `ground_pick` / crouch). Si une vraie balle est devant le robot au déploiement,
-  elle se fait frapper.
-- Obs **61D unifiée** identique aux autres policies microduck → l'ONNX exporté se
-  déploie tel quel dans un **slot bouton** du runtime (one-shot : joue le geste
-  puis rend la main à la policy principale).
+- **右腿**射门，**左腿**支撑。
+- 无仿真球：通过跟踪姿势来学习动作（如`ground_pick` / crouch）。如果在部署时真的有球在机器人前面，它会受到撞击。
+- Obs **61D** 统一与其它 microduck policies 相同 → 生成的 ONNX 模型可以直接部署到 runtime 的 **按钮槽**（one-shot：执行手势后将控制权交还给主策略）。
 
-Même moule que la tâche `ground_pick` de cette branche (phase encodée `[cos, sin, 0]`
-dans le slot twist, suivi de pose par phase, obs 61D, DR sim2real héritée de velocity).
+同样的任务`ground_pick`策略（编码在扭动槽中，然后按阶段放置，观测`[cos, sin, 0]`D，从速度继承的模拟到现实的DR）61。
 
-## Non-objectifs (YAGNI)
+## 非目标（YAGNI）
 
-- Pas de balle physique, pas de reward de contact/vitesse de balle.
-- Pas de côté configurable (droite uniquement ; gauche = symétrisable plus tard si besoin).
-- Pas de marche / récupération de chute : tous les termes de locomotion sont retirés.
+- 没有物理球，没有球接触或球速的奖励。
+- 没有可配置的侧向（仅左侧配置；右侧可稍后对称化）。
+- 没有行走/跌倒恢复：所有运动学相关术语都被移除。
 
-## Architecture
+## 架构
 
-### Fichier & enregistrement
+### 文件与记录
 - `src/mjlab_microduck/tasks/microduck_shoot_env_cfg.py`
   - `make_microduck_shoot_env_cfg(play: bool = False, rough: bool = False) -> ManagerBasedRlEnvCfg`
   - `MicroduckShootRlCfg` (RslRlOnPolicyRunnerCfg, `experiment_name="shoot"`)
-- Enregistrement dans `src/mjlab_microduck/tasks/__init__.py` :
-  `Mjlab-Shoot-Flat-MicroDuck` (variante `-Rough-` optionnelle).
-- Base : hérite de l'env velocity (via `make_velocity_env_cfg` comme ground_pick),
-  puis strip agressif de tout ce qui est locomotion.
-- Robot : `MICRODUCK_WALK_ROBOT_CFG` (marche standard, 14 joints, pas de rollers).
-- `action.scale = 1.0`.
+- 记录在 `src/mjlab_microduck/tasks/__init__.py`：
+  `Mjlab-Shoot-Flat-MicroDuck` (可选变体 `-Rough-`)。
+- 基础：继承自 velocity 环境（通过 `make_velocity_env_cfg` 作为 ground_pick），然后剥离所有与运动学相关的部分。
+- 机器人：`MICRODUCK_WALK_ROBOT_CFG`（标准行走，14 个关节，没有轮滑）。
+- `action.scale = 1.0`。
 
-### Poses (placeholders → lues sur le vrai robot via `read_pose.py`)
-Dicts `{nom_joint: rad}`, **14 joints** (mouth exclu). Sommet du fichier env.
-- `STAND_POSE` : station neutre (~HOME du sim).
-- `KICK_BACK_POSE` : hanche droite en **extension arrière** + genou droit fléchi
-  (armement) ; jambe gauche + cou ≈ HOME.
-- `KICK_FWD_POSE` : hanche droite **fléchie avant** + genou droit tendu (frappe) ;
-  jambe gauche + cou ≈ HOME.
+### Poses (占位符 → 从真机器人读取 via `read_pose.py`)
+字典 `{nom_joint: rad}`，**14个关节**（不包括嘴巴）。文件环境的顶部。
+- `STAND_POSE`：中立站位（~模拟中的HOME）。
+- `KICK_BACK_POSE`：右髋部向后伸展，右膝部弯曲（瞄准）；左腿和脖子接近中立状态。
+- `KICK_FWD_POSE`：右髋部向内弯曲，右膝部伸直（打击）；左腿和脖子接近中立状态。
 
-Placeholders plausibles au départ (ajustables), à remplacer par les lectures réelles.
+开始时占位符可能是合理的（可调整），应替换为实际读取的数据。
 
-### Commande & phase
-- Réutilise `GroundPickPhaseCommand` : `command = [cos(2π·φ), sin(2π·φ), 0]` dans le
-  slot twist.
-- **Période** : `SHOOT_PERIOD ≈ 2.5 s` (configurable via `cfg.period`).
-- **Nouveau flag `randomize_phase`** sur `GroundPickPhaseCommandCfg` /
-  `GroundPickPhaseCommand` :
-  - Défaut `True` (non-cassant : `ground_pick` garde le comportement actuel).
-  - Shoot le met à `False` → `reset()` remet φ=0 au lieu de `rand()`.
-  - Raison : chaque épisode démarre au STAND (état du robot = `default_joint_pos`)
-    avec φ=0 = cible STAND → cohérence état/cible au reset (sinon la policy est
-    sommée d'être instantanément en pose « frappe » depuis une station immobile).
-  - **Invariant de cohérence** : `STAND_POSE` DOIT égaler la pose articulaire de
-    reset du sim (`HOME_FRAME` / `default_joint_pos`, non nulle : hip_pitch ±0.4579,
-    ankle ±0.4530, hip_roll ±0.0873, neck/head_pitch 0.3491). Vérifié par
-    `test_stand_pose_matches_home_standing_pose`. Les placeholders initialement à
-    zéro cassaient cet invariant (corrigé après revue finale).
+### 命令与阶段
+- 重用 `GroundPickPhaseCommand`：在 `command = [cos(2π·φ), sin(2π·φ), 0]` 槽中使用。
+- **周期**：`SHOOT_PERIOD ≈ 2.5 s`（通过 `cfg.period` 配置）。
+- **新标志 `randomize_phase`** 在 `GroundPickPhaseCommandCfg` / `GroundPickPhaseCommand`：
+  - 默认值 `True`（非破坏性：`ground_pick` 保持当前行为不变）。
+  - 射击将设置为 `False` → `reset()` 会将 φ 设置为 0 而不是 `rand()`。
+  - 原因：每个会话从 STAND（机器人状态 = `default_joint_pos`）开始，φ = 0（STAND 目标）→ 重置时状态/目标的一致性（否则策略会从静止的初始位置瞬间进入“打击”姿态）。
+  - **一致性不变量**：`STAND_POSE` 必须等于模拟中重置时关节姿态（`HOME_FRAME` / `default_joint_pos`，非零值：髋屈曲 ±0.4579，踝关节 ±0.4530，髋旋转 ±0.0873，头部/颈部屈曲 0.3491）。通过 `test_stand_pose_matches_home_standing_pose` 验证。初始为零的占位符破坏了这个不变量（在最终审查后修复）。
 
-### Reset (hauteur debout, pas d'élan)
-- `reset_base.pose_range.z = (0.12, 0.13)` — **hauteur debout absolue** (le `pos`
-  racine par défaut de `InitialStateCfg` est (0,0,0), donc z de reset = 0.12–0.13 m,
-  pas un offset additif ; valeur identique à l'env velocity qui marche). Pas de chute.
-- **Pas d'injection de vitesse d'entrée** (shoot debout, contrairement au crouch-glide).
+### 重置 (站立高度，无起始滑行)
+- `reset_base.pose_range.z = (0.12, 0.13)` — **站立时的绝对高度**（`InitialStateCfg` 默认的根节点 `pos` 为 (0,0,0)，所以重置时的 z 为 0.12–0.13 m，
+  该值为绝对高度。与起始站姿一致，避免重置后下落。
+- **没有初始速度注入**（站立起跳，而不是蹲跳滑翔）。
 
-### Rewards hérités non listés
-La table ci-dessus n'est pas exhaustive : l'env hérite de velocity quelques
-régularisateurs génériques de faible poids non spécifiques au shoot —
-`angular_momentum` (-0.02), `dof_pos_limits` — conservés (stabilité, négligeables).
-⚠️ `soft_landing` (reward de marche) est **retiré** : il lit le capteur 2-pieds
-`feet_ground_contact` supprimé au profit du capteur pied gauche → KeyError au 1er step
-sinon, et il est inerte pour un shoot debout.
+### 表中未列出的继承奖励
 
-### Gotcha renommage capteur (⚠️)
-Renommer le capteur pied (`feet_ground_contact` → `left_foot_ground_contact`) casse
-tout ce que l'héritage velocity/ground_pick référence par ce nom. À traiter :
-- **obs critic** `foot_air_time`/`foot_contact`/`foot_contact_forces` → repointés vers
-  le capteur pied gauche (le critic garde l'info d'appui ; sinon KeyError à la
-  construction de l'env).
-- **reward** `soft_landing` → retiré (voir ci-dessus ; sinon KeyError au 1er step).
-Toujours valider par une construction live + **au moins un `step()`** (le reward
-manager ne tourne qu'au step), pas seulement le build de cfg ni les tests unitaires.
+环境从 velocity 继承了少量权重较低的通用正则项，保留 `angular_momentum` (−0.02) 和 `dof_pos_limits`，用于维持稳定。⚠️ 移除行走奖励 `soft_landing`。它读取已被左脚传感器取代的2 足传感器 `feet_ground_contact`，保留它会在第 1 步触发 KeyError，且它对站立射门无效。
 
-### ⚠️ Transfert de poids appris (révision post-1er entraînement)
-Constat : les poses BACK/FWD relevées **robot tenu à la main (appui bipède)** gardent le
-CoM **centré entre les deux pieds** (~4-5 cm à l'intérieur du pied gauche) à toutes les
-phases. Avec `upright` imposé, dès que le pied droit se lève le robot bascule → aucune
-policy ne peut tenir (géométrique, pas du tuning). Vérifié en sim (CoM vs sites pieds).
+### ⚠️ 传感器改名的影响
 
-Fix retenu (RL apprend l'équilibre) :
-- `mdp.com_over_support_foot` : reward gaussien (std 4 cm) tirant la projection du CoM
-  (`root_com_pos_w`) vers le pied d'appui, **gaté** par `mdp.kick_engagement` (0 au repos
-  STAND, 1 pendant la frappe). Poids 3.0.
-- **suivi de pose scindé** (param `joint_names` sur `kick_pose_track`/`_l1`) :
-  GESTE = jambe droite + cou/tête (std 0.35, serré) ; APPUI = jambe gauche (std 0.9,
-  poids 1.0, **lâche**) → la policy peut adducter/décaler le bassin pour transférer le
-  poids sans que le suivi fige le bassin centré.
-La table « Équilibre / appui » ci-dessus est donc étendue : `support_leg_pose` (1.0),
-`com_over_support` (3.0) s'ajoutent, et `kick_pose_track`/`kick_pose_l1` ne portent plus
-que sur les 9 joints du geste (droite+cou).
+将脚部传感器从 `feet_ground_contact` 改为 `left_foot_ground_contact` 时，需要同步处理从 velocity 或 ground_pick 继承的所有旧名称引用。涉及以下各项。
+- obs critic `foot_air_time`/`foot_contact`/`foot_contact_forces` → 更改为左脚脚踝传感器（critic 保留支撑信息；否则在环境构建时会引发 KeyError）。
+- reward `soft_landing` → 移除 (参见上面的内容；否则在第 1 步出现 KeyError)。验证时实际构建环境，并至少执行一次 `step()`，因为奖励管理器在步进时才运行。
 
-### Objectif : suivi de la pose interpolée par la phase
-Nouvelle fonction **pure** dans `mdp.py` :
+### ⚠️ 由策略学习重心转移（首次训练后的修订）
+
+采集 BACK/FWD 姿态时，机器人由手扶持且双脚着地，所以各阶段的质心都**位于双脚之间**，距左脚向内约 4-5 cm。启用 `upright` 时，右脚一抬起机器人就会倾倒，任何策略都无法维持该姿态，因为支撑几何关系不允许。已在仿真中通过对比质心与双脚 site 位置验证。
+
+采用由强化学习掌握平衡的方案。
+- `mdp.com_over_support_foot` : 均勻高斯獎勵 (標準差 4 cm) 引導重心 (`root_com_pos_w`) 指向支撑脚，**受控** 于 `mdp.kick_engagement` (0 站立 STAND，1 擊打時保持)。重量 3.0。
+- **拆分姿态跟踪**（`kick_pose_track` 和 `_l1` 上的 `joint_names` 参数）。射门动作为右腿及颈部和头部（std 0.35，约束较紧），支撑动作为左腿（std 0.9，权重 1.0，约束较松）。这样策略能通过髋部内收或骨盆侧移完成重心转移。上面的“平衡与支撑”表随之增加 `support_leg_pose`（1.0）和 `com_over_support`（3.0），`kick_pose_track` 与 `kick_pose_l1` 只跟踪射门动作涉及的 9 个关节（右腿与颈部）。
+
+### 目标：通过阶段实现插值姿态跟踪
+`mdp.py` 新增纯函数：
 ```python
 kick_pose_target(phase, stand, back, forward, windup_end, kick_end, return_end) -> Tensor
 ```
-Interpole entre les vecteurs de pose selon 4 segments (période normalisée [0,1)) :
+在 4 段（归一化周期 [0,1)）之间插值矢量位置：
 ```
 [0, windup_end)        STAND   → BACK      (armement,     défaut 0.35)
 [windup_end, kick_end) BACK    → FORWARD   (frappe sèche, défaut 0.10 = "snap")
 [kick_end, return_end) FORWARD → STAND     (retour,       défaut 0.30)
 [return_end, 1.0)      STAND              (repos)
 ```
-Le « snap » vient du segment frappe court : la cible articulaire bouge vite → swing
-rapide du pied. Les 3 bornes de timing sont paramétrables.
+短促的击球段让关节目标快速变化，从而加快摆脚。3 个时间边界都可以配置。
 
-Résolution des joints **par nom** (`asset.find_joints([name])`) — robuste à l'ordre.
+分辨率关节 **按名称** (`asset.find_joints([name])`) — 不受顺序影响。
 
-Rewards de suivi (toujours actifs, symétriques comme crouch) :
-| Reward | Poids | Rôle |
+跟踪奖励 (始终激活，对齐如蹲姿)：
+| 奖励 | 权重 | 角色 |
 |---|---|---|
-| `kick_pose_tracking` | 6.0 | suivi gaussien `exp(-((q-cible)/std)²).mean`, std=0.4 |
-| `kick_pose_l1` | 2.0 | bootstrap L1 (gradient constant tôt) |
+| `kick_pose_tracking` | 6.0 | 高斯对齐 `exp(-((q-cible)/std)²).mean`，标准差=0.4 |
+| `kick_pose_l1` | 2.0 | 梯度常量早期的L1拉普拉斯估计 |
 
-### Équilibre / appui (jambe unique = risque de bascule)
-| Reward | Poids | Rôle |
+### 平衡/支撑（单腿 = 倾斜风险）
+| 奖励 | 权重 | 角色 |
 |---|---|---|
-| `upright` | 2.0 | tronc vertical |
-| `support_foot_grounded` (pied gauche) | 6.0 | garder le pied d'appui planté (capteur mono-pied → `found∈{0,1}` → reward∈{0,0.5} après `/2`, donc poids 6.0 ≈ contribution max 3.0) |
-| `feet_flat` (gauche) | -1.0 | lame gauche à plat |
+| `upright` | 2.0 | 垂直躯干 |
+| `support_foot_grounded` (左脚) | 6.0 | 保持支撑脚平放（单脚传感器 → `found∈{0,1}` → 奖励∈{0,0.5} 在 `/2` 后，因此权重6.0 ≈ 最大贡献3.0） |
+| `feet_flat` (左) | -1.0 | 左腿平放 |
 | `self_collisions` | -1.0 | |
 | `body_ang_vel` | -0.05 | |
 
-`support_foot_grounded` : réutiliser le mécanisme `feet_grounded_reward` du
-ground_pick mais restreint au **pied gauche** (capteur de contact sur
-`left_foot_collision`).
+`support_foot_grounded` : 重用 `feet_grounded_reward` 的机制
+（ground_pick），但仅限于 **左脚**（接触传感器位于 `left_foot_collision`)。
 
-### Régularisation (allégée vs ground_pick — laisser passer le snap)
-| Reward | Poids | Rôle |
+### 正则化（轻量级 vs ground_pick — 忽略 snap）
+| 奖励 | 权重 | 角色 |
 |---|---|---|
-| `action_rate_l2` | -0.5 | léger : un poids lourd tuerait la frappe rapide |
-| `neck_action_rate_l2` | -0.5 | tête stable |
+| `action_rate_l2` | -0.5 | 轻量级：重物会杀死快速击打 |
+| `neck_action_rate_l2` | -0.5 | 头部稳定 |
 | `joint_torques_l2` | -1e-3 | |
 
-**Retirés** (termes de marche) : `track_linear_velocity`, `track_angular_velocity`,
-`air_time`, `foot_clearance`, `foot_swing_height`, `foot_slip`, `pose`.
+**已弃用**（行走术语）：`track_linear_velocity`，`track_angular_velocity`，`air_time`，`foot_clearance`，`foot_swing_height`，`foot_slip`，`pose`。
 
-### Observations / déploiement (parité)
-- Obs **61D identique** à ground_pick/roller : `[gyro(3), projected_gravity(3),
-  joint_pos(14), joint_vel(14), last_action(14), command(13)]` avec les slots
-  head(4)+body(6) **zero-paddés** (`zero_command_padding`).
-- Même DR sim2real héritée de velocity (CoM, mass/inertia, friction BAM, armature,
-  IMU misalignment obs-level, encoder-bias, pushes ±0.3), termine par NaN guard.
-- Export ONNX (normaliseur baké) via le script d'export existant.
-- Déploiement dans un slot phase du runtime, p.ex. :
+### 观察 / 部署 (平等性)
+- Obs **61D 相同** 于 ground_pick/roller：`[gyro(3), projected_gravity(3),
+  joint_pos(14), joint_vel(14), last_action(14), command(13)]`，其中头部（4 维）和躯干（6 维）**填零**（`zero_command_padding`）。
+- 同样的 DR 从速度（CoM、质量/惯性、舵机模型 BAM、骨骼、观测级别 IMU 偏移、编码器偏差、±0.3 的推力）模拟到真实机迁移，以 NaN 守卫结束。
+- 通过现有的导出脚本导出 ONNX（已烘焙的归一化器）。
+- 在运行时阶段的槽位中部署，例如：
   ```
   --ground-pick shoot.onnx --ground-pick-period 2.5 \
   --ground-pick-kp-ratio 1.0 --ground-pick-action-scale <match>
   ```
-  Bouton → shoot → retour auto à la policy principale.
+按钮 → 射出 → 自动返回主策略。
 
-## Tests
+## 测试
 
-- `tests/test_shoot.py` — fonctions pures :
-  - `kick_pose_target` aux keypoints : STAND à φ=0, BACK à `windup_end`,
-    FORWARD à `kick_end`, STAND dans le segment repos ; interpolation à mi-segment ;
-    bornes (chaque composante entre min/max des poses).
-  - Valeurs des rewards `kick_pose_tracking` / `kick_pose_l1` sur cas simples.
-- `tests/test_shoot_cfg.py` — l'env se construit avec la bonne commande
-  (`GroundPickPhaseCommand`, `randomize_phase=False`, période) et les rewards
-  attendus présents / termes de marche absents.
-- Lancer : `uv run --with pytest pytest tests/ -q`.
+- `tests/test_shoot.py` — 函数纯度：
+  - `kick_pose_target` 至关键点：STAND 时 φ=0，BACK 至 `windup_end`，FORWARD 至 `kick_end`，STAND 在静止段；中间段插值；边界（每个姿态的最小值/最大值）。
+  - 奖励值 `kick_pose_tracking` / `kick_pose_l1` 在简单情况下。
+- `tests/test_shoot_cfg.py` — 环境使用正确的命令（`GroundPickPhaseCommand`，`randomize_phase=False`，周期）且预期的奖励存在/无移动项。
+- 运行：`uv run --with pytest pytest tests/ -q`。
 
-## Entraînement
+## 训练
 
 ```bash
 uv run train Mjlab-Shoot-Flat-MicroDuck --env.scene.num-envs 4096 --agent.max_iterations <N>
 ```
-Surveiller `Episode_Reward/kick_pose_tracking` (doit monter). Play : script play_latest.
+`Episode_Reward/kick_pose_tracking` (需要轮滑)。播放：脚本播放_latest。
 
-## Points ouverts / à régler à l'entraînement
-- **Timings** (windup/kick/return) et **période** : défauts snap raisonnables,
-  à ajuster selon la vitesse de pied obtenue et la stabilité.
-- **Poids `action_rate`** : tension snap vs lissage sim2real ; démarrer léger (-0.5).
-- **Enrichissement optionnel (non retenu pour v1)** : petit reward de « vitesse du
-  pied droit vers l'avant » gaté sur le segment frappe, pour pousser la puissance
-  sans balle simulée. À ajouter seulement si le suivi de pose seul manque de punch.
-- **Transitions au déploiement** : si `STAND_POSE` ≠ neutre de la policy principale,
-  léger à-coup au déclenchement/retour (comme noté pour crouch).
+## 未解决的问题 / 需要调整的点
+- **时序** (风化/启动/返回) 和 **周期**：合理的snap缺陷，根据获得的步速和稳定性进行调整。
+- **`action_rate` 的权重**：snap张力与sim2real迁移的平滑度之间的权衡；从轻启动(-0.5)。
+- **可选增强（未在v1中采用）**：在击打段落中添加一个“右脚向前步速”的小奖励，以推动模拟球的力量。仅在单独的姿态跟踪不足时添加此奖励。
+- **部署过渡**：如果策略主政策的`STAND_POSE`状态不为中立，则在触发/返回时进行轻微调整（如在蹲下时所述）。

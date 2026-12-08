@@ -12,6 +12,7 @@ wheels/
 
 # Virtual environments
 .venv
+.vscode/
 
 # Logs and databases
 wandb

@@ -80,6 +80,7 @@ from .microduck_roulade_env_cfg import (
     MicroduckRouladeRlCfg,
 )
 from .backlash import make_backlash_variant
+from .microduck_basic_run_env_cfg import BasicRunRlCfg, make_basic_run_env_cfg
 
 # Standard velocity task
 register_mjlab_task(
@@ -95,6 +96,14 @@ register_mjlab_task(
     env_cfg=make_microduck_velocity_env_cfg(rough=True),
     play_env_cfg=make_microduck_velocity_env_cfg(play=True, rough=True),
     rl_cfg=MicroduckRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+register_mjlab_task(
+    task_id="Mjlab-BasicRun-Flat-MicroDuck",
+    env_cfg=make_basic_run_env_cfg(),
+    play_env_cfg=make_basic_run_env_cfg(play=True),
+    rl_cfg=BasicRunRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

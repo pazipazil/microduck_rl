@@ -1,86 +1,86 @@
-# Policy `roller_standup` — se relever sur rollers
+# 策略 `roller_standup` — 站起来玩轮滑
 
-**But** : le microduck (sur rollers) part du sol — à plat ventre ou à plat dos — et se remet **debout sur ses roues**, puis **tient** la station.
+**目标**：微鸭（轮滑版）从地面出发——腹部朝下或背部朝下——然后 **站稳在轮子上**， **保持站立姿势**。
 
-- **Tâche** : `Mjlab-RollerStandUp-Flat-MicroDuck`
-- **Fichier** : `src/mjlab_microduck/tasks/microduck_roller_standup_env_cfg.py`
-- **Base** : dérivée de l'env roller (`velocity_rollers`) → même robot, même physique/DR, **même observation 61D** (interchangeable au runtime, chargeable via `--new-cmd-obs`).
-- **Spec** : `docs/superpowers/specs/2026-08-04-roller-standup-design.md`
-- **Politique aveugle** : pas de scan de terrain ; proprioception + `projected_gravity`.
+- **任务** : `Mjlab-RollerStandUp-Flat-MicroDuck`
+- **文件** : `src/mjlab_microduck/tasks/microduck_roller_standup_env_cfg.py`
+- **基线** : 基于轮滑机器人（`velocity_rollers`) → 同一机器人，相同物理属性/域随机化（Domain Randomization, DR），**相同61D观察**（在运行时可互换，通过 `--new-cmd-obs` 负载）。
+- **规格** : `docs/superpowers/specs/2026-08-04-roller-standup-design.md`
+- **盲策略** : 无地形扫描；本体感受性 + `projected_gravity`.
 
-## Hauteurs (mesurées, pas devinées)
+## 高度（测量的，不是猜测的）
 
-| pose | modèle pieds | modèle rollers |
+| pose | 模型脚部 | 模型轮滑 |
 |---|---|---|
-| debout | 0.1172 → `STAND_Z=0.115` sous charge | 0.1407 → **`ROLLER_STAND_Z=0.138`** |
-| à plat ventre (repos) | 0.075 | 0.075 |
-| à plat dos (repos) | 0.048 | 0.048 |
+| 站立 | 0.1172 → `STAND_Z=0.115` 负载下 | 0.1407 → **`ROLLER_STAND_Z=0.138`** |
+| 平躺（休息） | 0.075 | 0.075 |
+| 平躺（休息） | 0.048 | 0.048 |
 
-Les hauteurs de repos au sol sont identiques aux deux modèles : c'est la coque du tronc qui touche, pas les pieds.
+休息时的地面高度在两个模型中相同：是躯干的壳接触，而不是脚。
 
-## ⚠️ Indices de joints — les roues sont INTERCALÉES
+## ⚠️ 关节指数 — 轮子是交错的
 
 ```
 0-4   jambe gauche      5-6   roues gauches
 7-10  cou / tête       11-15  jambe droite      16-17  roues droites
 ```
-`_LEG_JOINTS = [0-4, 11-15]`. Les indices du `standup` (`[0-4, 9-13]`) valent pour le modèle **sans** roues et pointeraient sur des roues ici. Verrouillé par `tests/test_roller_standup_cfg.py::test_joint_indices_match_actual_roller_model`.
+`_LEG_JOINTS = [0-4, 11-15]`. 该模型的`standup` (`[0-4, 9-13]`) 值表示没有轮滑，但在这里指向轮滑。被`tests/test_roller_standup_cfg.py::test_joint_indices_match_actual_roller_model`锁定。
 
-## Reset — départ au sol
+## Reset — 出发地面
 
-`set_random_ground_state` : ventre (`prone_z` 0.076–0.09, plancher relevé car le ventre ne décolle du sol qu'à 0.0752) / dos / **déjà debout** (`standing_z` 0.134–0.144), ± 10° de bruit en pitch/roll. Pas de bucket « assis ». Le bucket « debout » est nécessaire : sans lui la policy monte mais ne tient pas.
+`set_random_ground_state` : 腹部 (`prone_z` 0.076–0.09，当腹部离开地面时，风速为 0.0752) / 背部 / **已经站立** (`standing_z` 0.134–0.144)，± 10° 的俯仰/横滚噪声。没有“坐姿”桶。只有“站立”桶是必要的：没有它，策略能够上升但无法保持平衡。
 
-**Curriculum `ground_state_mix`** (easy → hard, le dos en dernier) :
+**课程调度 `ground_state_mix`** (简单 → 困难，背部最后)：
 
-| iter | debout | ventre | dos |
+| 迭代 | debout | 腹部 | dos |
 |---|---|---|---|
 | 0 | 0.50 | 0.50 | 0.00 |
 | 600 | 0.35 | 0.45 | 0.20 |
 | 1500 | 0.25 | 0.40 | 0.35 |
 | 2500 | 0.20 | 0.40 | 0.40 |
 
-## Récompenses
+## 奖励
 
-Dix termes repris du `standup` avec leurs poids déjà réglés : `pose_stand_legs` (+8), `pose_stand_l1` (+5), `height_stand` (+4, std 0.04), `height_stand_sharp` (+4, std 0.015), `height_stand_l1` (+30), `com_upward_velocity` (+3), `gentle_rise` (−0.02), `upright_linear` (+6), `upright_sharp` (+6), `standing_composite` (+15). Plus `joint_torque_rate_l2` (−2e-3), l'anti-jitter qui n'empêche pas le retournement.
 
-Régularisateurs hérités : `body_ang_vel` **−0.05** (bloqueur de mouvement, à garder LÉGER), `angular_momentum` −0.02, `action_rate_l2` (rampe −0.4 → −1.0, **pas** le −2.0 du roller), `neck_action_rate_l2` −0.5, `neck_joint_pos_l2` −0.5 (tête droite), `joint_torques_l2` −1e-3, `action_over_limit` −0.5, `self_collisions` −1.0.
+十种已调整权重的术语来自 `standup` ： `pose_stand_legs` (+8)，`pose_stand_l1` (+5)，`height_stand` (+4，标准 0.04)，`height_stand_sharp` (+4，标准 0.015)，`height_stand_l1` (+30)，`com_upward_velocity` (+3)，`gentle_rise` (−0.02)，`upright_linear` (+6)，`upright_sharp` (+6)，`standing_composite` (+15). 更 `joint_torque_rate_l2` (−2e-3)，反抖动不会阻止转弯。
 
-Retirées : toutes les récompenses de patinage, plus `feet_flat` (les lames ne sont pas à plat pendant la montée) et `hip_roll_neutral` (se relever demande d'écarter les jambes).
+继承的正则项包括 `body_ang_vel` **−0.05**（会抑制动作，**保持较轻**）、`angular_momentum` −0.02、`action_rate_l2`（从 −0.4 渐变到 −1.0，轮滑配置的 −2.0 不适用）、`neck_action_rate_l2` −0.5、`neck_joint_pos_l2` −0.5（保持头部端正）、`joint_torques_l2` −1e-3、`action_over_limit` −0.5 和 `self_collisions` −1.0。
 
-## ⚠️ Le point dur : les roues roulent
+移除所有滑行奖励，以及 `feet_flat`（起身过程中轮滑鞋不会贴平地面）和 `hip_roll_neutral`（起身时需要分开双腿）。
 
-Aucune adhérence longitudinale pour pousser sur le sol. Le **curriculum de friction de roulement est INVERSÉ** (l'env roller la fait monter, ici elle descend) :
+## ⚠️ 硬指标：轮子在滚动
 
-| iter | frictionloss | |
+无沿地面推进的纵向附着力。滚动摩擦的**课程调度**是反向的（原本滚轮使物体上升，这里它使物体下降）。
+
+| 迭代 | 摩擦损失 | |
 |---|---|---|
-| 0 | 0.05 | roues quasi bloquées → se relève comme avec des pieds |
+| 0 | 0.05 | 轮滑几乎卡住 → 如同用脚一样站起来 |
 | 1000 | 0.02 | |
 | 2000 | 0.008 | |
 | 3000 | 0.003 | |
-| 4000 | 0.0015 | la vraie valeur du roulement |
+| 4000 | 0.0015 | 轮滑真正的价值所在 |
 
-**Surveiller `Episode_Reward/standing_composite` aux paliers.** S'il s'écroule, le geste « pieds adhérents » ne transfère pas aux roues libres → il faudra guider une technique de patineur (appui genou intermédiaire, un patin à la fois). C'est un résultat, pas un échec.
+监控各层级的`Episode_Reward/standing_composite`。如果崩溃，脚部紧贴地面不会传递到自由轮上 → 将需要采用轮滑者的引导技术（如中间支撑、一只一只地滑行）。这是一次结果，而非失败。
 
-**Surveiller AUSSI la dérive horizontale du robot en play**, à chaque palier de friction. `standing_composite` ne voit ni `root_link_pos_w[:2]` ni la vitesse horizontale : une policy qui se relève en glissant loin de son point de départ collecte exactement le même score qu'une qui se relève et s'arrête. Tant que cette dérive n'a pas été mesurée visuellement, le résultat du curriculum de friction (la question même que cet env existe pour trancher) n'est pas fiable.
+监控机器人在`standing_composite`中的水平偏移，每次摩擦层变化。`root_link_pos_w[:2]`既看不到也不衡量水平速度：一个在滑行时远离起点的策略和一个滑行并停止的策略获得相同的分数。只要没有视觉上测量这种偏移，摩擦力课程（这个环境中的问题，这个环境存在的策略是为了解决）的结果就不可靠。
 
-**Sim2real** : seuls les checkpoints d'après iter 4000 sont candidats au déploiement. Avant, la policy s'appuie sur une friction qui n'existe pas sur le vrai robot.
+Sim2real：只有第 4000 次迭代后的检查点才有资格部署。在此之前，策略依赖于真实机器人上不存在的摩擦力。
 
-## Commande
+## 指令
 
-Slot `twist` neutralisé : `lin_vel_x`/`lin_vel_y` ± 0.01, `ang_vel_z` **± 0.05** (5× plus large — même
-choix que le `standup`). Slots `head_pose` / `body_pose` **zero-paddés** (convention roller). Déploiement visé : en `--standing` face à la policy roller en `--walking`, avec la bascule automatique sur la magnitude de la commande (`infer_policy.py:262`, seuil 0.05) ; le slot twist y est laissé à zéro (`infer_policy.py:239`).
+将 `twist` 槽位的指令设在接近零的范围内，`lin_vel_x`、`lin_vel_y` 为 ± 0.01，`ang_vel_z` 为 **± 0.05**（扩大到 5 倍，与 `standup` 相同）。`head_pose` 和 `body_pose` 槽位按轮滑约定填零。部署时使用 `--standing` 加载此策略，以 `--walking` 加载轮滑策略，按指令幅度自动切换（`infer_policy.py:262`，阈值 0.05）。此时 twist 槽位保留为零（`infer_policy.py:239`）。
 
-**Réserve** : `infer_policy.py` est le script de sim/clavier local. Le runtime robot est le binaire Rust `microduck_runtime`, absent du repo — il n'est pas vérifié qu'il expose un équivalent `--standing`. Le doc de passation du crouch ne liste que `--model`, `--ground-pick`, `--fold-policy`. À confirmer.
+**Réserve** : `infer_policy.py` 是本地 sim/clavier 的脚本。机器人运行时是 Rust 二进制文件 `microduck_runtime`，不在仓库中——它尚未验证是否提供了一个等效的 `--standing`。过渡文档仅列出了 `--model`，`--ground-pick`，`--fold-policy`。待确认。
 
-## Terminaisons
+## 终结
 
-`fell_over` **supprimée** (le robot démarre tombé). `nan_state` héritée. `nan_policy="sanitize"` sur les obs actor/critic.
+`fell_over` **被删除** (机器人启动时跌倒)。`nan_state` 继承。`nan_policy="sanitize"` 使用 actor/critic 的策略。
 
-## Réseau / PPO
+## 网络与 PPO
 
-Actor et critic `(512, 256, 128)` elu, `obs_normalization=True`. PPO `lr=1e-3` adaptive, `desired_kl=0.01`, `gamma=0.99`, `lam=0.95`, `num_steps_per_env=24`, épisode 6 s, `max_iterations=15000`. **Symétrie OFF** (`SYMMETRY_CFG` est câblé pour le layout 51D).
+Actor 和 critic `(512, 256, 128)` 选中，PPO `obs_normalization=True` 自适应，`lr=1e-3`，`desired_kl=0.01`，`gamma=0.99`，`lam=0.95`，episode `num_steps_per_env=24`，s，6。 **对称性关闭** (`max_iterations=15000` 为 `SYMMETRY_CFG` 布局 51D）配置。
 
-## Commandes
+## 运行命令
 
 ```bash
 uv run train Mjlab-RollerStandUp-Flat-MicroDuck --env.scene.num-envs 4096 --agent.max_iterations 15000
@@ -89,17 +89,11 @@ uv run scripts/export_latest.py      # alias md-export
 uv run --with pytest pytest tests/test_roller_standup_cfg.py -q
 ```
 
-### ⚠️ Voir les départs sur le dos au play
+### ⚠️ 轮滑时摔倒的警示
 
-Un play ne montre **jamais** de départ sur le dos par défaut : l'env de play est
-reconstruit à neuf, donc `common_step_counter` repart à 0 et le curriculum applique son
-palier 0, où `face_up_prob = 0`. On ne voit que 50 % ventre / 50 % debout, quelle que soit
-la maturité du checkpoint chargé. Or le dos est le cas le plus dur, celui qu'on veut
-justement inspecter.
+一个动作从未以默认的蹲姿开始：play的执行器被重置为初始状态，因此`common_step_counter`从0开始，课程调度应用其阶段0，其中`face_up_prob = 0`。我们只能看到50%的站立和50%的站立起来，无论加载的检查点成熟度如何。然而，蹲姿是最具挑战性的，正是我们想要检查的地方。
 
-`STANDUP_PLAY_FACE_UP` force le mélange (même motif que `SLOPE_PLAY_DIFFICULTY` dans
-`roller_slope`), **uniquement sur le chemin `play=True`** — l'entraînement et son
-curriculum easy → hard sont intouchés :
+`STANDUP_PLAY_FACE_UP` 力求混合（与 `SLOPE_PLAY_DIFFICULTY` 中的相同模式 `roller_slope`），**仅在路径 `play=True`** — 训练和其简单的课程调度均不受影响：
 
 ```bash
 STANDUP_PLAY_FACE_UP=1.0 md-play    # 100 % de départs sur le dos
@@ -107,89 +101,67 @@ STANDUP_PLAY_FACE_UP=0.4 md-play    # le mélange du dernier palier du curriculu
 STANDUP_PLAY_FACE_UP=none md-play   # défaut (palier 0, pas de dos)
 ```
 
-Le reste (`1 - face_up`) est réparti ventre:debout dans le rapport 2:1 du dernier palier,
-si bien que `0.4` reproduit exactement le mélange de fin d'entraînement (0.40 / 0.20 / 0.40).
+其余样本（`1 - face_up`）均分：在报告的第二部分，最后一级的 2:1 分布中，
+因此 `0.4` 精确复制了训练结束时的混合（0.40 / 0.20 / 0.40）。
 
-## 🔧 Correction anti-violence (après premier test robot)
+## 🔧 修正反暴力（经过第一次机器人测试）
 
-**Symptômes** sur un checkpoint 4000+ : mouvements très brusques, la tête tape le sol,
-échec du relevé depuis le dos sur le robot. **Présents en simu aussi** → ce n'était donc
-ni du sim2real, ni un checkpoint trop jeune, mais la conception des récompenses.
+**症状** 在第 4000 多个检查点时：非常剧烈的运动，头撞到地面，
+机器人从后面摔倒失败。 **也在模拟中出现** → 这既不是仿真到真实（sim2real），也不是检查点太年轻，
+而是奖励设计的问题。
 
-**Root cause : `gentle_rise` récompensait la violence.** `trunk_vertical_accel_penalty`
-renvoie déjà `-|a_z|` (`mdp.py:2171`) ; multiplié par le poids **−0.02** hérité du
-`standup`, ça faisait un double négatif, donc `+0.02·|a_z|` — **plus le tronc accélérait
-brutalement, plus la policy était payée**. Confirmé par le log : `Episode_Reward/gentle_rise
-= +0.0118` sur le run `vweolw91`, seul terme de pénalité loggé positif.
+**根本原因：`gentle_rise` 奖励了暴力。** `trunk_vertical_accel_penalty` 已经返回了 `-|a_z|` (`mdp.py:2171`)；乘以重量 **−0.02**，从 `standup` 继承而来，
+这就形成了双重负数，因此 `+0.02·|a_z|` — **身体加速越突然，策略的奖励越高**。通过日志确认：
+`Episode_Reward/gentle_rise = +0.0118` sur le run `vweolw91`，这是唯一一个正的惩罚项。
 
-`mdp.py` mélange deux conventions de signe, et c'est le piège :
+`mdp.py` 混合了两种符号约定，这是陷阱：
 
-| terme | la fonction renvoie | poids correct |
+| 项 | 函数返回 | 正确的权重 |
 |---|---|---|
-| `height_stand_l1`, `pose_stand_l1`, `gentle_rise` | `-abs(...)`, déjà négatif | **positif** |
-| `joint_torques_l2`, `joint_torque_rate_l2`, `action_rate_l2`, `body_impact_cost` | magnitude positive | **négatif** |
+| `height_stand_l1`，`pose_stand_l1`，`gentle_rise` | `-abs(...)`，已经为负 | **正数** |
+| `joint_torques_l2`，`joint_torque_rate_l2`，`action_rate_l2`，`body_impact_cost` | 正数的大小 | **负数** |
 
-Verrouillé par `test_already_negative_penalties_use_positive_weights`.
+被锁定在 `test_already_negative_penalties_use_positive_weights`。
 
-⚠️ **Le `standup` du marcheur a exactement le même bug** (même fonction, même poids −0.02).
-Ça explique la série de tentatives d'amortissement infructueuses documentées dans ses
-commentaires (« *violent / shaky / overshoot-tip-repeat on the real robot* ») : elles
-combattaient un terme qui poussait activement dans l'autre sens. **Non corrigé ici** — c'est
-un autre env, à trancher séparément.
+⚠️ **步行者`standup`的修正器具有完全相同的问题**（相同的函数，相同的权重 −0.02）。
+这解释了在评论中记录的无休止的减震尝试失败的原因（“暴力 / 摇晃 / 超出范围 - 回到地面”）：
+它们对抗着推动策略在相反方向的项。 **在这里未修正** — 这是另一个环境，需要单独处理。
 
-**Problème structurel associé.** À convergence les récompenses de tâche totalisaient **≈ +41.6**
-saturées à 95–99 %, contre **≈ −1.2** pour tous les amortisseurs réunis — dont
-`joint_torque_rate_l2` à **−0.0002/pas** et `joint_torques_l2` à **−0.0001/pas**, soit rien.
-Rapport ~35:1 : aucune raison d'être doux.
+**结构相关的问题。** 总奖励在 ≈+41.6饱和到 95–99% 之间，而所有执行器的总奖励 ≈−1.2%，其中 `joint_torque_rate_l2`–−0.0002/步和 `joint_torques_l2`–−0.0001/步，即没有奖励。
+比率约为 35:1 : 没有任何理由过于温和。
 
 **État actuel des corrections :**
 
 | | avant | maintenant | pourquoi |
 |---|---|---|---|
-| `gentle_rise` | −0.02 (récompense) | **+0.02** (pénalité) | signe corrigé ; magnitude gardée PETITE exprès — `\|a_z\|` est forcément élevé pendant un retournement, un gros poids serait un bloqueur de mouvement |
-| `joint_torque_rate_l2` | −2e-3 | **−0.2** | le levier SÛR : pénalise la variation de couple, pas le mouvement |
-| `head_impact_penalty` | absent | **toujours absent** | essayé à −1.0, a gelé la policy — voir ci-dessous |
+| `gentle_rise` | −0.02 (奖励) | **+0.02** (惩罚) | 标签修正；奖励保持小，以确保在翻转时policy值较高——`\|a_z\|`在翻转时必然很高，大重量会成为运动的阻碍 |
+| `joint_torque_rate_l2` | −2e-3 | **−0.2** | 拉杆安全：惩罚力矩变化，而不是运动 |
+| `head_impact_penalty` | 无 | **始终无** | 尝试过−1.0，导致policy冻结——详见下文 |
 
-### ⚠️ La pénalité d'impact tête a gelé la policy — ne pas la remettre telle quelle
+### ⚠️ 撞头冲击力惩罚使策略冻结 — 不要照搬
 
-Tentative avec les valeurs de `velstand` (`body_impact_cost`, sous-arbre `neck`, −1.0,
-seuil 2.0) : **la policy a convergé vers rester couchée, inerte.** Mesuré (run `d8rnko6p`) :
+使用 `velstand` (`body_impact_cost`，子树 `neck`，-1.0，阈值 2.0) 的值：**策略已经收敛为保持静止。** 测量 (run `d8rnko6p`)：
 
-| terme | avant (violent) | avec head_impact (gelé) |
-|---|---|---|
+| 术语 | 之前（剧烈） | 有头冲击力（冻结） |
+| --- | --- | --- |
 | `standing_composite` | +14.32 | **+3.26** |
 | `upright_sharp` | +5.76 | +1.06 |
-| `head_impact_penalty` | — | **−1.01** ← plus gros terme négatif |
-| `joint_torque_rate_l2` | −0.0002 | −0.255 (donc **pas** le coupable) |
+| `head_impact_penalty` | — | **−1.01** ← 最大的负数项 |
+| `joint_torque_rate_l2` | −0.0002 | −0.255（因此不是罪魁祸首） |
 
-L'erreur de raisonnement : croire qu'une pénalité « ciblée » ne bride pas le mouvement.
-**Faux ici — pour se relever du dos, ce robot pivote sur sa tête et ses épaules.** La tête
-est le point d'appui du retournement, pas un dégât collatéral ; la pénaliser bloque le seul
-mécanisme disponible, et le dos était déjà le cas qui échouait.
+错误的推理：认为对“针对性”的惩罚不会限制运动。
+**这里错误——为了从背部站起来，这个机器人会旋转其头部和肩膀。** 头部是旋转的关键支撑点，而不是一个旁生的伤害；惩罚头部会封锁唯一可用的机制，而背部已经是一个失败的例子。
 
-**L'optimum paresseux qui rend ce gel possible** : `pose_stand_legs` restait à **+7.72 sur 8**
-alors que le robot était allongé — les jambes sont à HOME en position couchée, donc cette
-récompense est encaissée quasi gratuitement. C'est `height_stand_l1` (poids +30) qui doit
-rendre « rester au sol » net négatif ; il ne faut pas l'affaiblir.
+**导致动作停滞的局部最优。** 机器人躺着时，`pose_stand_legs` 仍能拿到满分 8 中的 **+7.72**。躺卧时双腿原本就在 HOME 位，几乎无需动作即可获得此奖励。因此需要由 `height_stand_l1`（权重 +30）使留在地面上的净奖励为负，应保持其强度。
 
-**Hypothèse en cours de test** : taper la tête était un *symptôme* de la violence (le bug de
-signe payait la brutalité, et une montée brutale finit sur la tête), pas un défaut séparé.
-Si le slam revient maintenant que le signe est corrigé, la reprise doit être une pénalité
-**gatée en hauteur** (comme `upright_sharp` l'est), qui épargne la phase de retournement au sol.
+**Hypothèse en cours de test** : taper la tête était un *症状* de la violence (le bug de signe payait la brutalité, et une montée brutale finit sur la tête), pas un défaut séparé. Si le slam revient maintenant que le signe est corrigé, la reprise doit être une pénalité **高高**（如`upright_sharp`所示），这会避免倒地旋转阶段。
 
-**Leçon de méthode** : les trois corrections ont été appliquées d'un coup, donc le gel n'a pas
-pu être attribué avec certitude — seul le suspect le plus probable a pu être désigné. Une
-correction à la fois, à l'avenir.
+**方法论** ：这三次修正是同时进行的，因此无法确定凝固现象——只有最有可能的嫌疑人被指认。未来一次一次地进行修正。
 
-**Recalibrage si c'est encore violent** : `|Δτ|²` vaut ~0.1 à convergence, donc la
-contribution de `joint_torque_rate_l2` ≈ `0.1 × |poids|`. Monter **ce** terme, **pas**
-`body_ang_vel` (−0.05) ni `action_rate_l2` (rampe → −1.0) : ceux-là sont des bloqueurs de
-mouvement et le `standup` documente qu'à −0.15 et −1.2 respectivement, ils **gelaient** le
-relevé depuis le dos. Si au contraire le dos cesse de fonctionner, **baisser**
-`joint_torque_rate_l2` en premier.
+**动作仍猛烈时的重调方法。** 收敛时 `|Δτ|²` 约为 0.1，因此 `joint_torque_rate_l2` 的贡献约为 `0.1 × |poids|`。优先加重这一项。`body_ang_vel`（−0.05）和 `action_rate_l2`（逐步调到 −1.0）均会抑制动作，`standup` 记录中这两项分别为 −0.15 和 −1.2 时，仰卧起身会停滞。若仰卧起身失效，优先调低 `joint_torque_rate_l2` 的惩罚强度。
 
-## Hors périmètre
+## 本文范围之外
 
-Intégrer le relevé dans la policy de roulage (recette `velstand`) ; buckets de départ sur le côté ; variante rough ; pénalités d'impact tronc/tête.
+将记录整合到滚动策略（`velstand`食谱）中；侧向起始桶；粗糙变体；头部/躯干撞击惩罚。
 
-Aucune récompense ne pénalise la vitesse horizontale du tronc (`root_link_lin_vel_w[:, :2]`) : « se relever en roulant loin » est un résultat non pénalisé et qui score à plein. Décision volontaire (pas un oubli) : une récompense d'immobilité qui ne serait pas gatée en hauteur pénaliserait aussi la translation que le relevé depuis le sol exige physiquement — le mode d'échec « bloqueur de mouvement » que le `standup` documente. Candidat si le problème se confirme : une immobilité gatée en hauteur (proche de `ROLLER_STAND_Z` seulement).
+当前奖励未惩罚躯干水平速度 `root_link_lin_vel_w[:, :2]`，因此机器人滚出一段距离再起身也能拿满分。起身本身需要平移，直接奖励静止会抑制动作，`standup` 已记录过这种失败模式。若实测确认滚动过远，可在接近 `ROLLER_STAND_Z` 时再启用静止奖励。
