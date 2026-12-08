@@ -70,6 +70,25 @@ uv run --no-sync train Mjlab-Roulade-Flat-MicroDuck \
 
 `logs/` 存放本地 checkpoint、TensorBoard 日志和实际训练配置，`params/env.yaml` 和 `params/agent.yaml` 分别记录环境、奖励及 PPO 参数。导出的 ONNX、模型权重和本机编辑器配置由 Git 忽略。
 
+## DuckEMW 同模型对照
+
+`scripts/duckemw_running.py` 使用 DuckEMW 锁定的公开 Playground 提交及该提交锁定的 BAM 舵机库。模型、网格和训练配置会下载至 `data/duckemw/` 并校验 Git 对象哈希。参考模型有 14 个关节，质量为 0.737243 kg，使用原版 XL330 舵机参数。 [DuckEMW 子模块](https://github.com/emwstudio/DuckEMW/tree/main/third_party) · [固定的 Playground 提交](https://github.com/Vottivott/microduck-playground/tree/80b3e8cfaf6fbebd929162cb3fba92e43e79a8a9)
+
+```bash
+uv run --no-sync python scripts/duckemw_running.py setup
+uv run --no-sync python scripts/duckemw_running.py inspect
+
+uv run --no-sync python scripts/duckemw_running.py train \
+  --env.scene.num-envs 64 --agent.max-iterations 5 \
+  --agent.logger tensorboard --agent.run-name duckemw-smoke
+
+uv run --no-sync python scripts/duckemw_running.py bench \
+  data/duckemw/hannes-12195.pt \
+  --speeds 2.2 --num-envs 512 --seed 123
+```
+
+在 `bench` 中同时传入参考和待测权重，就会用同一模型、同一指令及随机种子评估。输出中的 `body_peak` 是倾斜低于 45° 时的身体前向瞬时峰值，`peak` 是沿赛道方向的瞬时峰值。训练入口默认采用 DuckEMW 记录中的 2.5 m/s 指令上限、2.6 m/s 推进奖励上限和 750 轮高速课程间隔。
+
 ## 实验方向
 
 - **峰值速度**：以同一份跑步 checkpoint 做速度指令采样的对照实验。固定模型、赛道、评估时长与随机种子，逐个比较 checkpoint 的直立瞬时峰值、回合峰值 P99、0.2 秒滑窗峰值、10 秒均速和摔倒率。用固定前向指令评估，记录速度峰值前后的倾斜、足部接触和舵机输出。
