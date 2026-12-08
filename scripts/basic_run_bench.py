@@ -21,8 +21,8 @@ PEAK_TILT_COS = math.cos(math.radians(45))
 FALL_TILT_COS = math.cos(math.radians(60))
 
 
-def build_env(num_envs, seed, device):
-    cfg = load_env_cfg(TASK, play=True)
+def build_env(num_envs, seed, device, task=TASK):
+    cfg = load_env_cfg(task, play=True)
     cfg.seed = seed
     cfg.scene.num_envs = num_envs
     cfg.episode_length_s = WARMUP_S + MEASURE_S + 1.0
@@ -54,8 +54,7 @@ def measure(env, wrapper, policy, target, seed):
     measure_steps = round(MEASURE_S / dt)
     window_steps = round(WINDOW_S / dt)
     alive = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
-    speed_samples, upright_samples = [], []
-    body_speed_sum = torch.zeros((), device=env.device)
+    speed_samples, body_speed_samples, upright_samples = [], [], []
     heading_error_sum = torch.zeros((), device=env.device)
     upright_count = torch.zeros((), device=env.device, dtype=torch.long)
     for step in range(warmup_steps + measure_steps):
@@ -68,15 +67,25 @@ def measure(env, wrapper, policy, target, seed):
             upright = alive & (vertical > PEAK_TILT_COS)
             speed_samples.append(torch.where(alive, vx, 0.0))
             upright_samples.append(upright)
-            body_vx = robot.data.root_link_lin_vel_b[:, 0]
-            body_speed_sum += torch.where(alive, body_vx, 0.0).sum()
+            body_speed_samples.append(torch.where(alive, robot.data.root_link_lin_vel_b[:, 0], 0.0))
             w, x, y, z = robot.data.root_link_quat_w.unbind(dim=-1)
             yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
             heading_error_sum += torch.where(upright, yaw.abs(), 0.0).sum()
             upright_count += upright.sum()
 
     speed = torch.stack(speed_samples, dim=1)
+    body_speed = torch.stack(body_speed_samples, dim=1)
     upright = torch.stack(upright_samples, dim=1)
+    peak, p99, sustained_peak = peaks(speed, upright, window_steps)
+    body_peak, body_p99, body_window = peaks(body_speed, upright, window_steps)
+    return (
+        peak, p99, sustained_peak, speed.mean().item(), body_speed.mean().item(),
+        torch.rad2deg(heading_error_sum / upright_count).item(), alive.sum().item(),
+        body_peak, body_p99, body_window,
+    )
+
+
+def peaks(speed, upright, window_steps):
     episode_peaks = speed.masked_fill(~upright, float("-inf")).amax(dim=1)
     episode_peaks = episode_peaks[episode_peaks.isfinite()]
     windows = speed.unfold(1, window_steps, 1).mean(dim=-1)
@@ -86,16 +95,13 @@ def measure(env, wrapper, policy, target, seed):
         episode_peaks.max().item() if episode_peaks.numel() else float("nan"),
         torch.quantile(episode_peaks, 0.99).item() if episode_peaks.numel() else float("nan"),
         sustained_peak.item() if sustained_peak.isfinite() else float("nan"),
-        speed.mean().item(),
-        body_speed_sum.item() / speed.numel(),
-        torch.rad2deg(heading_error_sum / upright_count).item(),
-        alive.sum().item(),
     )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoints", nargs="+", type=Path)
+    parser.add_argument("--task", default=TASK)
     parser.add_argument("--speeds", nargs="+", type=float, default=[0.8, 1.0, 1.2, 1.4])
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--seed", type=int, default=111)
@@ -107,24 +113,24 @@ def main():
         if not path.is_file():
             parser.error(f"checkpoint not found: {path}")
 
-    agent = load_rl_cfg(TASK)
-    env = build_env(args.num_envs, args.seed, args.device)
+    agent = load_rl_cfg(args.task)
+    env = build_env(args.num_envs, args.seed, args.device, task=args.task)
     wrapper = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
     try:
-        runner_cls = load_runner_cls(TASK) or MjlabOnPolicyRunner
+        runner_cls = load_runner_cls(args.task) or MjlabOnPolicyRunner
         runner = runner_cls(wrapper, asdict(agent), device=args.device)
         for checkpoint in args.checkpoints:
             runner.load(str(checkpoint), load_cfg={"actor": True}, strict=True, map_location=args.device)
             policy = runner.get_inference_policy(device=args.device)
             for target in args.speeds:
-                peak, p99, window, mean, body_mean, heading_error, survivors = measure(
-                    env, wrapper, policy, target, args.seed
-                )
+                (peak, p99, window, mean, body_mean, heading_error, survivors,
+                 body_peak, body_p99, body_window) = measure(env, wrapper, policy, target, args.seed)
                 print(
                     f"RESULT {checkpoint} target={target:.2f} peak={peak:.3f} "
                     f"peak_p99={p99:.3f} peak_0.2s={window:.3f} mean_10s={mean:.3f} "
                     f"mean_body_10s={body_mean:.3f} heading_mae_deg={heading_error:.1f} "
-                    f"survived={survivors}/{args.num_envs}",
+                    f"survived={survivors}/{args.num_envs} "
+                    f"body_peak={body_peak:.3f} body_peak_p99={body_p99:.3f} body_peak_0.2s={body_window:.3f}",
                     flush=True,
                 )
     finally:
