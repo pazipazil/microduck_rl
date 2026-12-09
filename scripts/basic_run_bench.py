@@ -21,7 +21,7 @@ PEAK_TILT_COS = math.cos(math.radians(45))
 FALL_TILT_COS = math.cos(math.radians(60))
 
 
-def build_env(num_envs, seed, device, task=TASK):
+def build_env(num_envs, seed, device, task=TASK, heading_error_clip=None):
     cfg = load_env_cfg(task, play=True)
     cfg.seed = seed
     cfg.scene.num_envs = num_envs
@@ -31,6 +31,10 @@ def build_env(num_envs, seed, device, task=TASK):
     # Align the spawn heading with the measured world-x direction.
     cfg.events["reset_base"].params["pose_range"]["yaw"] = (0.0, 0.0)
     command = cfg.commands["twist"]
+    if heading_error_clip is not None:
+        if not hasattr(command, "heading_error_clip"):
+            raise ValueError("This benchmark task does not expose heading feedback")
+        command.heading_error_clip = heading_error_clip
     command.resampling_time_range = (20.0, 20.0)
     command.ranges.lin_vel_y = (0.0, 0.0)
     command.ranges.ang_vel_z = (0.0, 0.0)
@@ -106,6 +110,7 @@ def main():
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--seed", type=int, default=111)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--heading-error-clip", type=float)
     args = parser.parse_args()
     if args.num_envs < 1 or any(not math.isfinite(v) or v <= 0 for v in args.speeds):
         parser.error("num-envs and speeds must be positive, and speeds must be finite")
@@ -114,7 +119,11 @@ def main():
             parser.error(f"checkpoint not found: {path}")
 
     agent = load_rl_cfg(args.task)
-    env = build_env(args.num_envs, args.seed, args.device, task=args.task)
+    if args.heading_error_clip is not None and (
+        not math.isfinite(args.heading_error_clip) or args.heading_error_clip <= 0
+    ):
+        parser.error("heading-error-clip must be positive and finite")
+    env = build_env(args.num_envs, args.seed, args.device, args.task, args.heading_error_clip)
     wrapper = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
     try:
         runner_cls = load_runner_cls(args.task) or MjlabOnPolicyRunner
