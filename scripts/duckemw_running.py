@@ -171,7 +171,7 @@ def inspect_model():
     }, indent=2))
 
 
-def main():
+def main(configure_task=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("setup", "inspect", "train", "play", "bench"))
     parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -183,14 +183,15 @@ def main():
         install_checkpoint()
         return
     select_reference()
+    task = configure_task(TASK) if configure_task is not None else TASK
     if options.command == "inspect":
         inspect_model()
     elif options.command == "bench":
         script = ROOT / "scripts" / "basic_run_bench.py"
-        sys.argv = [str(script), *options.args, "--task", TASK]
+        sys.argv = [str(script), *options.args, "--task", task]
         runpy.run_path(str(script), run_name="__main__")
     else:
-        sys.argv = [options.command, TASK, *options.args]
+        sys.argv = [options.command, task, *options.args]
         runpy.run_module(f"mjlab.scripts.{options.command}", run_name="__main__")
 
 
